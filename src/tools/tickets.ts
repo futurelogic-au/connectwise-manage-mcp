@@ -39,6 +39,34 @@ function jsonText(value: unknown) {
   return { type: "text" as const, text: JSON.stringify(value, null, 2) };
 }
 
+/** A reference reduced to id and name. */
+function refOf(value: unknown): { id: number | null; name: string | null } | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as { id?: unknown; name?: unknown };
+  return {
+    id: typeof record.id === "number" ? record.id : null,
+    name: typeof record.name === "string" ? record.name : null,
+  };
+}
+
+/**
+ * Look the id up as a project ticket. Returns its project and board when it is
+ * one, or null when it is not, or when the lookup itself fails: the caller then
+ * reports the original 404.
+ */
+async function findProjectTicket(
+  client: CwManageClient,
+  id: number,
+): Promise<{ project: ReturnType<typeof refOf>; board: ReturnType<typeof refOf> } | null> {
+  try {
+    const ticket = await client.get<Record<string, unknown>>(`/project/tickets/${id}`);
+    if (!ticket || typeof ticket !== "object") return null;
+    return { project: refOf(ticket.project), board: refOf(ticket.board) };
+  } catch {
+    return null;
+  }
+}
+
 export function registerTicketTools(server: McpServer, client: CwManageClient) {
   server.tool(
     "cw_get_ticket_configurations",
@@ -227,7 +255,7 @@ export function registerTicketTools(server: McpServer, client: CwManageClient) {
 
   server.tool(
     "cw_update_ticket",
-    `Update an existing service ticket using JSON Patch operations. ${LEAN_DESCRIPTION} Without lean the response is the full saved ticket, which is large. A patch that changes the ticket's company needs confirm: true. If ConnectWise refuses the save because the ticket's company is in a status that does not allow saving a service ticket, nothing is changed and the reply names the company and its status. To move such a ticket, pass newCompanyId with confirm: true: the patch is then saved with the company changed in the same call.`,
+    `Update an existing service ticket using JSON Patch operations. For a project ticket use cw_update_project_ticket: a project ticket id answers here with an error naming that tool. ${LEAN_DESCRIPTION} Without lean the response is the full saved ticket, which is large. A patch that changes the ticket's company needs confirm: true. If ConnectWise refuses the save because the ticket's company is in a status that does not allow saving a service ticket, nothing is changed and the reply names the company and its status. To move such a ticket, pass newCompanyId with confirm: true: the patch is then saved with the company changed in the same call.`,
     {
       id: z.number().describe("Ticket ID"),
       operations: z.array(ticketPatchOperationSchema).describe("Array of JSON Patch operations"),
@@ -276,6 +304,29 @@ export function registerTicketTools(server: McpServer, client: CwManageClient) {
       try {
         return show(await client.patch(path, operations));
       } catch (err: unknown) {
+        // A project ticket id answers 404 here. Say so, and name the tool that can change it.
+        if (hasApiStatus(err, 404)) {
+          const projectTicket = await findProjectTicket(client, id);
+          if (projectTicket) {
+            return {
+              content: [
+                jsonText({
+                  saved: false,
+                  reason: "project-ticket",
+                  message:
+                    `Ticket ${id} is a project ticket, not a service ticket, so cw_update_ticket cannot change it. ` +
+                    "Use cw_update_project_ticket. Nothing was changed.",
+                  ticketId: id,
+                  useTool: "cw_update_project_ticket",
+                  project: projectTicket.project,
+                  board: projectTicket.board,
+                }),
+              ],
+              isError: true,
+            };
+          }
+          throw err;
+        }
         if (!isInactiveCompanyError(err)) throw err;
 
         const finding = await findInactiveCompany(client, { ticketId: id });

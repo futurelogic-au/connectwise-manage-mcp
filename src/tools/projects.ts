@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CwManageClient, hasApiStatus } from "../api-client.js";
 import { mapCreatedNoteResponse } from "./note-payload.js";
 import { fetchAllPages } from "./paging.js";
+import { ticketPatchOperationSchema, type TicketPatchOperation } from "./ticket-lean.js";
 
 /** How a project bills, as ConnectWise's Project.billingMethod accepts it. */
 export const PROJECT_BILLING_METHODS = ["ActualRates", "FixedFee", "NotToExceed", "OverrideRate"] as const;
@@ -10,6 +11,49 @@ export const PROJECT_BILLING_METHODS = ["ActualRates", "FixedFee", "NotToExceed"
 const PROJECT_READ_ONLY = { readOnlyHint: true };
 /** Creating a project or a project ticket only adds a record. */
 const PROJECT_ADDITIVE_WRITE = { readOnlyHint: false, destructiveHint: false };
+/** Updating a project ticket overwrites fields on an existing record. */
+const PROJECT_TICKET_WRITE = { readOnlyHint: false, destructiveHint: true };
+
+/**
+ * The only paths cw_update_project_ticket will patch. Any other path is refused
+ * before a request is made.
+ */
+export const PROJECT_TICKET_PATCH_PATHS = ["status/id", "owner/id", "priority/id", "summary", "budgetHours"] as const;
+type ProjectTicketPatchPath = (typeof PROJECT_TICKET_PATCH_PATHS)[number];
+
+/** A path as the caller wrote it, with any leading slash taken off. */
+function normalisePatchPath(path: string): string {
+  return path.trim().replace(/^\/+/, "");
+}
+
+function isAllowedProjectTicketPath(path: string): path is ProjectTicketPatchPath {
+  return (PROJECT_TICKET_PATCH_PATHS as readonly string[]).includes(path);
+}
+
+/** Why a value cannot go to this path, or null when it can. */
+function projectTicketValueProblem(path: ProjectTicketPatchPath, value: unknown): string | null {
+  if (path === "summary") {
+    if (typeof value !== "string" || value.trim() === "") return "summary must be a non-empty string";
+    if (value.length > 100) return "summary must be 100 characters or fewer";
+    return null;
+  }
+  if (path === "budgetHours") {
+    return typeof value === "number" && Number.isFinite(value) && value >= 0
+      ? null
+      : "budgetHours must be a number of 0 or more";
+  }
+  return typeof value === "number" && Number.isInteger(value) && value > 0
+    ? null
+    : `${path} must be a positive whole number`;
+}
+
+/** The value a project ticket holds now at one of the allowed paths. */
+function projectTicketValueAt(ticket: Record<string, unknown>, path: ProjectTicketPatchPath): unknown {
+  if (path === "summary") return ticket.summary ?? null;
+  if (path === "budgetHours") return ticket.budgetHours ?? null;
+  const ref = ticket[path.slice(0, -"/id".length)] as { id?: unknown } | null | undefined;
+  return ref?.id ?? null;
+}
 
 /** A project date: present, not blank, and one that Date can read. Refused before any request. */
 const PROJECT_DATE = z
@@ -57,6 +101,23 @@ function leanProject(project: Record<string, unknown>) {
     estimatedStart: typeof project.estimatedStart === "string" ? project.estimatedStart : null,
     estimatedEnd: typeof project.estimatedEnd === "string" ? project.estimatedEnd : null,
     _info: { lastUpdated: lastUpdated(project) },
+  };
+}
+
+/** The lean shape cw_update_project_ticket returns: the standard lean fields plus the ones it can change. */
+export function leanProjectTicket(ticket: Record<string, unknown>) {
+  return {
+    id: typeof ticket.id === "number" ? ticket.id : null,
+    summary: typeof ticket.summary === "string" ? ticket.summary : null,
+    board: refOf(ticket.board),
+    status: refOf(ticket.status),
+    owner: refOf(ticket.owner),
+    company: refOf(ticket.company),
+    priority: refOf(ticket.priority),
+    budgetHours: typeof ticket.budgetHours === "number" ? ticket.budgetHours : null,
+    project: refOf(ticket.project),
+    phase: refOf(ticket.phase),
+    _info: { lastUpdated: lastUpdated(ticket) },
   };
 }
 
@@ -435,6 +496,143 @@ export function registerProjectTools(server: McpServer, client: CwManageClient) 
               owner: refOf(fresh.owner),
               _info: { lastUpdated: lastUpdated(fresh) },
             },
+          }),
+        ],
+        isError: !verified,
+      };
+    },
+  );
+
+  server.tool(
+    "cw_update_project_ticket",
+    `Update a project ticket with JSON Patch (PATCH /project/tickets/{id}). Use this for a ticket on a project board: cw_update_ticket only patches service tickets. Only these paths can be changed: ${PROJECT_TICKET_PATCH_PATHS.join(", ")}. Any other path, or a remove operation, is refused before any request. A status/id must be an active status on the ticket's own board, read live from the board. The ticket is read first and an operation that would not change anything is dropped; if none is left nothing is written. Requires confirm: true. Without it nothing is written and the plan is returned with the before-image. After the write the ticket is read back and the response is that fresh read, with each changed field compared.`,
+    {
+      id: z.number().int().positive().describe("Project ticket ID"),
+      operations: z
+        .array(ticketPatchOperationSchema)
+        .min(1)
+        .describe(`JSON Patch operations, op replace or add, path one of ${PROJECT_TICKET_PATCH_PATHS.join(", ")}`),
+      confirm: z
+        .boolean()
+        .optional()
+        .describe("Must be true for the ticket to be changed. Omitted or false makes no write"),
+    },
+    PROJECT_TICKET_WRITE,
+    async ({ id, operations, confirm }) => {
+      const refuse = (message: string, extra: Record<string, unknown> = {}) => ({
+        content: [text({ updated: false, refused: true, message, ticketId: id, ...extra })],
+        isError: true,
+      });
+
+      // 1. The allow-list, the op and the value, all before any request.
+      const checked: Array<{ op: "replace" | "add"; path: ProjectTicketPatchPath; value: unknown }> = [];
+      const seen = new Set<string>();
+      for (const operation of operations as TicketPatchOperation[]) {
+        const path = normalisePatchPath(operation.path);
+        if (!isAllowedProjectTicketPath(path)) {
+          return refuse(
+            `Path "${operation.path}" cannot be changed by this tool. Allowed paths: ${PROJECT_TICKET_PATCH_PATHS.join(", ")}. Nothing was changed.`,
+          );
+        }
+        if (operation.op === "remove") {
+          return refuse(`A remove operation is not allowed (path "${path}"). Use replace. Nothing was changed.`);
+        }
+        if (seen.has(path)) return refuse(`Path "${path}" appears more than once. Nothing was changed.`);
+        seen.add(path);
+        const problem = projectTicketValueProblem(path, operation.value);
+        if (problem) return refuse(`${problem}. Nothing was changed.`);
+        checked.push({ op: operation.op, path, value: operation.value });
+      }
+
+      // 2. The before-image. A ticket that is not a project ticket stops here.
+      const ticketPath = `/project/tickets/${id}`;
+      let current: Record<string, unknown>;
+      try {
+        current = await client.get<Record<string, unknown>>(ticketPath);
+      } catch (err: unknown) {
+        if (hasApiStatus(err, 404)) {
+          return refuse(
+            `Project ticket ${id} was not found. If it is a service ticket, use cw_update_ticket. Nothing was changed.`,
+          );
+        }
+        throw err;
+      }
+      const before = leanProjectTicket(current);
+
+      // 3. The status has to be an active status on the ticket's own board.
+      const statusOp = checked.find((operation) => operation.path === "status/id");
+      if (statusOp) {
+        const boardId = before.board?.id ?? null;
+        if (boardId === null) {
+          return refuse("The ticket has no board, so the status cannot be checked. Nothing was changed.", { before });
+        }
+        const statuses = await fetchAllPages<{ id?: number; name?: string; inactive?: boolean }>(
+          client,
+          `/service/boards/${boardId}/statuses`,
+        );
+        const status = statuses.find((entry) => entry.id === statusOp.value);
+        if (!status) {
+          return refuse(
+            `Status ${String(statusOp.value)} is not a status on board ${boardId}${before.board?.name ? ` (${before.board.name})` : ""}. Nothing was changed.`,
+            { before, boardStatuses: statuses.filter((entry) => entry.inactive !== true).map((entry) => ({ id: entry.id ?? null, name: entry.name ?? null })) },
+          );
+        }
+        if (status.inactive === true) {
+          return refuse(`Status ${status.id} (${status.name ?? "no name"}) is inactive on board ${boardId}. Nothing was changed.`, { before });
+        }
+      }
+
+      // 4. Drop what would not change anything.
+      const planned = checked.filter((operation) => projectTicketValueAt(current, operation.path) !== operation.value);
+      if (planned.length === 0) {
+        return {
+          content: [
+            text({
+              updated: false,
+              noChange: true,
+              message: "The ticket already has these values. Nothing was changed.",
+              ticketId: id,
+              before,
+            }),
+          ],
+        };
+      }
+
+      // 5. The gate.
+      if (confirm !== true) {
+        return {
+          content: [
+            text({
+              updated: false,
+              message: "No write was made. Pass confirm: true to apply the planned change.",
+              ticketId: id,
+              before,
+              planned: { operations: planned },
+            }),
+          ],
+          isError: true,
+        };
+      }
+
+      // 6. The write, then a fresh read. The response is the read, not the patch reply.
+      await client.patch(ticketPath, planned);
+      const fresh = await client.get<Record<string, unknown>>(ticketPath);
+      const mismatches = planned
+        .map((operation) => ({
+          path: operation.path,
+          wanted: operation.value,
+          found: projectTicketValueAt(fresh, operation.path),
+        }))
+        .filter((entry) => entry.wanted !== entry.found);
+      const verified = mismatches.length === 0;
+      return {
+        content: [
+          text({
+            updated: true,
+            verified,
+            ...(verified ? {} : { mismatches }),
+            before,
+            ticket: leanProjectTicket(fresh),
           }),
         ],
         isError: !verified,
