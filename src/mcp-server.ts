@@ -49,6 +49,9 @@ import { registerSetupTools } from "./tools/setup.js";
 import { registerSetupWriteTools } from "./tools/setup-writes.js";
 import { registerTemplateTools } from "./tools/templates.js";
 import { registerTimeSheetTools } from "./tools/time-sheets.js";
+import { registerServiceAlertTools } from "./tools/service-alerts.js";
+import { registerServiceNoteTools } from "./tools/service-notes.js";
+import { registerServiceContextTools } from "./tools/service-context.js";
 
 export type { CwManageConfig };
 
@@ -240,4 +243,7 @@ function registerAllTools(server: McpServer, client: CwManageClient): void {
   registerSetupWriteTools(server, client);
   registerTemplateTools(server, client);
   registerTimeSheetTools(server, client);
+  registerServiceAlertTools(server, client);
+  registerServiceNoteTools(server, client);
+  registerServiceContextTools(server, client);
 }

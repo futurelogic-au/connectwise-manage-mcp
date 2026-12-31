@@ -266,6 +266,11 @@ export class CwManageClient {
     return this.request<T>("POST", path, { multipart });
   }
 
+  /** PUT helper */
+  async put<T = unknown>(path: string, body: unknown): Promise<T> {
+    return this.request<T>("PUT", path, { body });
+  }
+
   /** PATCH helper */
   async patch<T = unknown>(path: string, body: unknown): Promise<T> {
     return this.request<T>("PATCH", path, { body });

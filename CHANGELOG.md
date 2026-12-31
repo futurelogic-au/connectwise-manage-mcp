@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Service context and notes (CW 906783)
+
+- 22 tools for what service staff keep in ConnectWise: the company status pop-up and each company's own text under it, company type and contact type alert banners, company notes and contact notes (list, get, add, update, replace, flag), note types, updating an internal ticket note, and `cw_get_ticket_service_context`, which returns all of it for one ticket. Endpoints and fields were checked against contract 2026.11 and read live on v2025.1.
+- The three alert records are shared, so a write needs `confirm: true` and `confirmName` equal to the record's name, after the holders are counted. CLAUDE.md records this as the second setup-table write exception.
+- Company finance notes are not exposed by the REST API, so there is no tool for them.
+
 ### Hosted mode
 
 - **`AUTH_MODE=entra-keys`: per-person ConnectWise keys from Azure Key Vault (CW 906783).** Each caller signs in with Entra ID, and every ConnectWise call uses the key pair held for their object id (`cw-<oid>-public`, `cw-<oid>-private`), read through a managed identity. Found pairs are cached for 15 minutes and misses for 1 minute. An optional `cw-<oid>-member-id` secret is read with the pair and put on the request config; no tool reads it yet. A signed-in person with no keys can connect and list tools, and every tool call answers with a plain refusal and makes no ConnectWise request. A vault that cannot be read is reported with a reference id, never as "no keys". The server never falls back to keys from the environment, ignores `MCP_BEARER_TOKEN` and `X-CW-*` headers in this mode, and does not start unless it runs over HTTP with `MCP_OAUTH_ENABLED=true` and its settings are complete. No key value or token is logged. Adds `@azure/identity` and `@azure/keyvault-secrets`, loaded only in this mode; both ask for Node 22 or later. Adds `npm run check` (typecheck, lint, tests).
