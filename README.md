@@ -5,7 +5,7 @@
 
 **Let your AI assistant work directly with ConnectWise Manage.** Search tickets, log time, look up companies and contacts, manage projects — through natural conversation instead of clicking through the CWM interface.
 
-This is a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that gives Claude (or any MCP-compatible AI) 87 tools covering the daily operations ConnectWise Manage shops depend on. Works with both **cloud-hosted and self-hosted** CWM instances — just point it at your server.
+This is a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that gives Claude (or any MCP-compatible AI) 168 tools covering the daily operations ConnectWise Manage shops depend on. Works with both **cloud-hosted and self-hosted** CWM instances, just point it at your server.
 
 > **Part of the [MSP Claude Plugins](https://github.com/wyre-technology/msp-claude-plugins) ecosystem** — a growing suite of AI integrations for the MSP stack including [Autotask](https://github.com/wyre-technology/autotask-mcp), [Datto RMM](https://github.com/wyre-technology/datto-rmm-mcp), [IT Glue](https://github.com/wyre-technology/itglue-mcp), [HaloPSA](https://github.com/wyre-technology/halopsa-mcp), [NinjaOne](https://github.com/wyre-technology/ninjaone-mcp), [Huntress](https://github.com/wyre-technology/huntress-mcp), and more. Built by MSPs, for MSPs.
 
@@ -107,6 +107,20 @@ needed.
 - `cw_update_ticket_task`: Close, reopen or reword one task on a ticket. Changes `closedFlag` and `notes` only, needs `confirm: true`, and reads the task back. There is no delete tool for ticket tasks
 - `cw_get_ticket_notes` — Get all notes on a ticket (including child ticket notes)
 - `cw_add_ticket_note`: Add a note to a ticket (discussion, internal, or resolution). Optional `emailContactFlag`, `emailResourceFlag`, `emailCcFlag`, and `emailCc` control who is emailed. **Nothing is emailed unless one of those flags is set** (or you set `processNotifications`). Omitting them does not email the contact. A note that will email needs `confirm: true`. This ConnectWise version refuses recipient fields on a note, so the tool holds the matching `automaticEmail*` fields on the ticket for that one note, posts the note, puts the ticket's values back and reads them to check. A recipient you do not name is off for that note. Every response carries an `email` block with a `sent` indicator; ConnectWise does not report delivery, so `sent` means the note was posted with mail requested. The create response reports `internalFlag` / `externalFlag` from the note type that was stored, so an internal note is not also reported as external.
+
+### Service context and notes
+What service staff keep in ConnectWise: approvals, VIPs, special handling and billing arrangements.
+
+- `cw_get_ticket_service_context`: Call first on any ticket. For its company and contact: the status pop-up with this company's own text for that status, company type and contact type alerts, flagged and recent company notes, and contact notes, each with its `recordId`. A section that cannot be read is named in `unread` and `complete` is `false`
+- `cw_get_company_status_notification` / `cw_get_company_type_alert` / `cw_get_contact_type_alert`: Read one record and how many companies or contacts hold it, or list them all
+- `cw_update_company_status_notification` / `cw_update_company_type_alert` / `cw_update_contact_type_alert`: Change the message and the on or off flag. These records are shared, so each needs `confirm: true` and `confirmName` equal to the record's exact name, and counts the holders first
+- `cw_list_company_notes` / `cw_get_company_note` / `cw_add_company_note` / `cw_update_company_note` / `cw_replace_company_note`: Company notes. The list takes `flaggedOnly`, and update takes `flagged` to set or clear the flag
+- `cw_list_contact_notes` / `cw_get_contact_note` / `cw_add_contact_note` / `cw_update_contact_note` / `cw_replace_contact_note`: The same for contact notes
+- `cw_list_company_custom_status_notes` / `cw_add_company_custom_status_note` / `cw_update_company_custom_status_note`: One company's own text under its status pop-up, where approved requesters and special handling are often kept. Not shared with other companies
+- `cw_list_note_types`: The note type ids
+- `cw_update_ticket_note`: Replace the text of an internal-only ticket note. A note the client can see is refused
+
+Every write needs `confirm: true`, reads the record back and returns it before and after. None of these tools deletes: remove a note in the ConnectWise UI. Company finance notes are not available: the ConnectWise REST API has no field for them.
 
 ### Companies
 - `cw_search_companies` — Search companies

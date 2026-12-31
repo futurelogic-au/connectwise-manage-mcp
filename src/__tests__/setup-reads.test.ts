@@ -214,15 +214,26 @@ describe("setup read tools, registration", () => {
 
   // The setup-table write rule in CLAUDE.md. Ruled by Stephan on 09/11/2026 for
   // Ticket Categorisation (CW 908802): only these tools may write to a setup table.
-  const ALLOWED_SETUP_WRITES = ["cw_create_board_item", "cw_update_board_item", "cw_update_board_subtype"];
+  // The second exception, from the CW 906783 brief of 30/12/2026: the status
+  // pop-up and the two type alerts, behind the shared-record gate.
+  const ALLOWED_SETUP_WRITES = [
+    "cw_create_board_item",
+    "cw_update_board_item",
+    "cw_update_board_subtype",
+    "cw_update_company_status_notification",
+    "cw_update_company_type_alert",
+    "cw_update_contact_type_alert",
+  ];
 
   it("registers only the named write tools on a setup table", async () => {
     const tools = (await mcp<{ tools: ListedTool[] }>("tools/list", {})).result.tools;
     const writes = tools
       .map((tool) => tool.name)
       .filter((name) =>
-        /^cw_(create|update|delete|add|remove)_.*(board|subtype|item_association|workflow|email_connector|sla|status|team)/.test(name),
-      );
+        /^cw_(create|update|delete|add|remove)_.*(board|subtype|item_association|workflow|email_connector|sla|status|team|type_alert)/.test(name),
+      )
+      // A company's own pop-up text belongs to that company, not to a setup table.
+      .filter((name) => !name.endsWith("_custom_status_note"));
     expect(writes.sort()).toEqual(ALLOWED_SETUP_WRITES);
   });
 
@@ -241,7 +252,7 @@ describe("setup read tools, registration", () => {
     const tools = (await mcp<{ tools: ListedTool[] }>("tools/list", {})).result.tools;
     const deletes = tools
       .map((tool) => tool.name)
-      .filter((name) => /^cw_(delete|remove)_.*(board|subtype|item_association|workflow|email_connector|sla|status|team)/.test(name));
+      .filter((name) => /^cw_(delete|remove)_.*(board|subtype|item_association|workflow|email_connector|sla|status|team|type_alert)/.test(name));
     expect(deletes).toEqual([]);
   });
 
